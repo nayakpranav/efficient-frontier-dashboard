@@ -384,8 +384,11 @@ with summary_tab:
     st.markdown("### Cross-horizon portfolio weights")
     if not result.optimized_weights.empty:
         weights = result.optimized_weights.reset_index()
-        st.dataframe(weights.style.format("{:.2%}"), use_container_width=True)
-        melted = weights.melt(id_vars=weights.columns[0], var_name="Ticker", value_name="Weight")
+        horizon_column = weights.columns[0]
+        weight_columns = [column for column in weights.columns if column != horizon_column]
+        weight_formatters = {column: "{:.2%}" for column in weight_columns}
+        st.dataframe(weights.style.format(weight_formatters), use_container_width=True)
+        melted = weights.melt(id_vars=horizon_column, var_name="Ticker", value_name="Weight")
         fig = px.bar(melted, x=weights.columns[0], y="Weight", color="Ticker", barmode="stack", title="Optimised maximum-Sharpe weights by horizon")
         fig.update_yaxes(tickformat=".0%")
         st.plotly_chart(fig, use_container_width=True)
@@ -423,12 +426,23 @@ with frontier_tab:
         frontier = scenario.frontier.copy()
         fig = go.Figure()
         if not mc.empty:
-            sample = mc.sample(min(len(mc), 6000), random_state=42) if len(mc) > 6000 else mc
-            fig.add_trace(go.Scattergl(
-                x=sample["Risk"], y=sample["Return"], mode="markers",
-                marker=dict(size=4, color=sample["Sharpe Ratio"], colorscale="Viridis", showscale=True, colorbar=dict(title="Sharpe")),
-                name="Monte Carlo portfolios", hovertemplate="Risk %{x:.2%}<br>Return %{y:.2%}<extra></extra>"
-            ))
+            display_points = int(getattr(result.config, "dashboard_monte_carlo_points", 6000))
+            sample = mc.sample(min(len(mc), display_points), random_state=42) if len(mc) > display_points else mc
+            risk_column = "Portfolio Risk" if "Portfolio Risk" in sample.columns else "Risk"
+            return_column = "Portfolio Return" if "Portfolio Return" in sample.columns else "Return"
+            required_columns = {risk_column, return_column, "Sharpe Ratio"}
+            missing_columns = required_columns.difference(sample.columns)
+            if missing_columns:
+                st.warning(
+                    "The Monte Carlo table is missing required plotting columns: "
+                    + ", ".join(sorted(missing_columns))
+                )
+            else:
+                fig.add_trace(go.Scattergl(
+                    x=sample[risk_column], y=sample[return_column], mode="markers",
+                    marker=dict(size=4, color=sample["Sharpe Ratio"], colorscale="Viridis", showscale=True, colorbar=dict(title="Sharpe")),
+                    name="Monte Carlo portfolios", hovertemplate="Risk %{x:.2%}<br>Return %{y:.2%}<extra></extra>"
+                ))
         if not frontier.empty:
             fig.add_trace(go.Scatter(x=frontier["Risk"], y=frontier["Return"], mode="lines", line=dict(width=4), name="Solved frontier"))
         for name, portfolio, symbol in [
