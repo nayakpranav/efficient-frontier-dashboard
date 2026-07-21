@@ -1,0 +1,18 @@
+GITHUB UPLOAD CHECKLIST
+
+[ ] streamlit_app.py
+[ ] analysis_engine.py
+[ ] requirements.txt
+[ ] README.md
+[ ] BEGINNER_DEPLOYMENT_GUIDE.md
+[ ] LICENSE
+[ ] .gitignore
+[ ] .streamlit/config.toml
+[ ] tests/smoke_test.py
+[ ] notebooks/Efficient_Frontier_Colab_Dashboard.ipynb
+
+Streamlit settings:
+Repository: <your username>/efficient-frontier-dashboard
+Branch: main
+Main file path: streamlit_app.py
+Python: 3.12
