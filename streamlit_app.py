@@ -364,20 +364,29 @@ if result.warnings:
         for warning in dict.fromkeys(map(str, result.warnings)):
             st.warning(warning)
 
-summary_tab, metrics_tab, frontier_tab, bootstrap_tab, rolling_tab, walk_tab, data_tab, report_tab = st.tabs(
-    [
-        "Executive summary",
-        "Asset metrics",
-        "Efficient frontier",
-        "Bootstrap",
-        "Rolling metrics",
-        "Walk-forward",
-        "Data quality",
-        "HTML & downloads",
-    ]
+TAB_LABELS = [
+    "Executive summary",
+    "Asset metrics",
+    "Efficient frontier",
+    "Bootstrap",
+    "Rolling metrics",
+    "Walk-forward",
+    "Data quality",
+    "HTML & downloads",
+]
+
+# Streamlit widgets trigger a full script rerun. A session-state-backed navigation
+# control preserves the selected dashboard section during those reruns, unlike
+# untracked st.tabs in older Streamlit releases.
+active_section = st.radio(
+    "Dashboard section",
+    TAB_LABELS,
+    horizontal=True,
+    key="active_dashboard_section",
+    label_visibility="collapsed",
 )
 
-with summary_tab:
+if active_section == "Executive summary":
     st.markdown("### Interpretation")
     for line in result.interpretation:
         st.write(f"• {line}")
@@ -389,19 +398,36 @@ with summary_tab:
         weight_formatters = {column: "{:.2%}" for column in weight_columns}
         st.dataframe(weights.style.format(weight_formatters), use_container_width=True)
         melted = weights.melt(id_vars=horizon_column, var_name="Ticker", value_name="Weight")
-        fig = px.bar(melted, x=weights.columns[0], y="Weight", color="Ticker", barmode="stack", title="Optimised maximum-Sharpe weights by horizon")
+        fig = px.bar(
+            melted,
+            x=horizon_column,
+            y="Weight",
+            color="Ticker",
+            barmode="stack",
+            title="Optimised maximum-Sharpe weights by horizon",
+        )
         fig.update_yaxes(tickformat=".0%")
         st.plotly_chart(fig, use_container_width=True)
     st.markdown("### Horizon wins")
     st.dataframe(result.horizon_wins, use_container_width=True)
 
-with metrics_tab:
+elif active_section == "Asset metrics":
     if result.asset_metrics_long.empty:
         st.info("No valid asset metric table was produced.")
     else:
         display_metrics = result.asset_metrics_long.copy()
         st.dataframe(display_metrics, use_container_width=True, height=480)
-        metric_options = [c for c in ["CAGR", "Annualized Volatility", "Sharpe Ratio", "Sortino Ratio", "Maximum Drawdown"] if c in display_metrics.columns]
+        metric_options = [
+            column
+            for column in [
+                "CAGR",
+                "Annualized Volatility",
+                "Sharpe Ratio",
+                "Sortino Ratio",
+                "Maximum Drawdown",
+            ]
+            if column in display_metrics.columns
+        ]
         selected_metric = st.selectbox("Chart metric", metric_options, key="metric_chart")
         fig = px.line(
             display_metrics,
@@ -415,8 +441,8 @@ with metrics_tab:
             fig.update_yaxes(tickformat=".1%")
         st.plotly_chart(fig, use_container_width=True)
 
-with frontier_tab:
-    horizon_options = [s.horizon_years for s in valid_scenarios]
+elif active_section == "Efficient frontier":
+    horizon_options = [scenario.horizon_years for scenario in valid_scenarios]
     if not horizon_options:
         st.info("No efficient frontier is available.")
     else:
@@ -425,9 +451,14 @@ with frontier_tab:
         mc = scenario.monte_carlo.copy()
         frontier = scenario.frontier.copy()
         fig = go.Figure()
+
         if not mc.empty:
             display_points = int(getattr(result.config, "dashboard_monte_carlo_points", 6000))
-            sample = mc.sample(min(len(mc), display_points), random_state=42) if len(mc) > display_points else mc
+            sample = (
+                mc.sample(min(len(mc), display_points), random_state=42)
+                if len(mc) > display_points
+                else mc
+            )
             risk_column = "Portfolio Risk" if "Portfolio Risk" in sample.columns else "Risk"
             return_column = "Portfolio Return" if "Portfolio Return" in sample.columns else "Return"
             required_columns = {risk_column, return_column, "Sharpe Ratio"}
@@ -438,70 +469,181 @@ with frontier_tab:
                     + ", ".join(sorted(missing_columns))
                 )
             else:
-                fig.add_trace(go.Scattergl(
-                    x=sample[risk_column], y=sample[return_column], mode="markers",
-                    marker=dict(size=4, color=sample["Sharpe Ratio"], colorscale="Viridis", showscale=True, colorbar=dict(title="Sharpe")),
-                    name="Monte Carlo portfolios", hovertemplate="Risk %{x:.2%}<br>Return %{y:.2%}<extra></extra>"
-                ))
+                fig.add_trace(
+                    go.Scattergl(
+                        x=sample[risk_column],
+                        y=sample[return_column],
+                        mode="markers",
+                        marker=dict(
+                            size=4,
+                            color=sample["Sharpe Ratio"],
+                            colorscale="Viridis",
+                            showscale=True,
+                            colorbar=dict(
+                                title=dict(text="Sharpe", side="top"),
+                                x=1.02,
+                                xanchor="left",
+                                y=0.5,
+                                yanchor="middle",
+                                len=0.78,
+                                thickness=16,
+                                outlinewidth=0,
+                            ),
+                        ),
+                        name="Monte Carlo portfolios",
+                        customdata=np.asarray(sample["Sharpe Ratio"]).reshape(-1, 1),
+                        hovertemplate=(
+                            "Risk %{x:.2%}<br>"
+                            "Return %{y:.2%}<br>"
+                            "Sharpe %{customdata[0]:.3f}"
+                            "<extra></extra>"
+                        ),
+                    )
+                )
+
         if not frontier.empty:
-            fig.add_trace(go.Scatter(x=frontier["Risk"], y=frontier["Return"], mode="lines", line=dict(width=4), name="Solved frontier"))
+            fig.add_trace(
+                go.Scatter(
+                    x=frontier["Risk"],
+                    y=frontier["Return"],
+                    mode="lines",
+                    line=dict(width=4),
+                    name="Solved frontier",
+                )
+            )
+
         for name, portfolio, symbol in [
             ("Max Sharpe", scenario.optimized_max_sharpe, "star"),
             ("Minimum variance", scenario.optimized_min_variance, "diamond"),
         ]:
             if portfolio.get("Success"):
-                fig.add_trace(go.Scatter(x=[portfolio["Risk"]], y=[portfolio["Return"]], mode="markers", marker=dict(size=16, symbol=symbol), name=name))
-        fig.update_layout(title=f"{horizon}-year efficient frontier", xaxis_title="Annualised volatility", yaxis_title="Annualised expected return", height=650)
+                fig.add_trace(
+                    go.Scatter(
+                        x=[portfolio["Risk"]],
+                        y=[portfolio["Return"]],
+                        mode="markers",
+                        marker=dict(size=16, symbol=symbol),
+                        name=name,
+                    )
+                )
+
+        fig.update_layout(
+            title=f"{horizon}-year efficient frontier",
+            xaxis_title="Annualised volatility",
+            yaxis_title="Annualised expected return",
+            height=700,
+            margin=dict(l=75, r=145, t=85, b=125),
+            legend=dict(
+                orientation="h",
+                yanchor="top",
+                y=-0.18,
+                xanchor="center",
+                x=0.5,
+                bgcolor="rgba(255,255,255,0.75)",
+            ),
+        )
         fig.update_xaxes(tickformat=".1%")
         fig.update_yaxes(tickformat=".1%")
         st.plotly_chart(fig, use_container_width=True)
+
         st.markdown("#### Selected portfolios")
-        st.dataframe(result.optimized_portfolios[result.optimized_portfolios["Horizon (Years)"] == horizon], use_container_width=True)
+        selected_portfolios = result.optimized_portfolios[
+            result.optimized_portfolios["Horizon (Years)"] == horizon
+        ]
+        st.dataframe(selected_portfolios, use_container_width=True)
         st.markdown("#### Covariance and correlation")
         c1, c2 = st.columns(2)
         c1.dataframe(scenario.covariance, use_container_width=True)
         c2.dataframe(scenario.correlation, use_container_width=True)
 
-with bootstrap_tab:
+elif active_section == "Bootstrap":
     if not valid_scenarios:
         st.info("No bootstrap result is available.")
     else:
-        h = st.selectbox("Horizon", [s.horizon_years for s in valid_scenarios], key="bootstrap_horizon")
-        scenario = result.scenarios[h]
+        horizon = st.selectbox(
+            "Horizon",
+            [scenario.horizon_years for scenario in valid_scenarios],
+            key="bootstrap_horizon",
+        )
+        scenario = result.scenarios[horizon]
         st.markdown("#### Asset-level bootstrap summary")
         st.dataframe(scenario.bootstrap_summary, use_container_width=True)
         st.markdown("#### Pairwise bootstrap comparison")
         st.dataframe(scenario.pairwise_bootstrap, use_container_width=True)
 
-with rolling_tab:
-    rolling_choices = [(s.horizon_years, k) for s in valid_scenarios for k in s.rolling_metrics.keys()]
+elif active_section == "Rolling metrics":
+    rolling_choices = [
+        (scenario.horizon_years, key)
+        for scenario in valid_scenarios
+        for key in scenario.rolling_metrics.keys()
+    ]
     if not rolling_choices:
         st.info("No rolling metrics were produced for the available histories.")
     else:
-        labels = [f"{h}Y — {key}" for h, key in rolling_choices]
-        choice = st.selectbox("Rolling table", labels)
-        h, key = rolling_choices[labels.index(choice)]
-        frame = result.scenarios[h].rolling_metrics[key]
+        labels = [f"{horizon}Y — {key}" for horizon, key in rolling_choices]
+        choice = st.selectbox("Rolling table", labels, key="rolling_table")
+        horizon, key = rolling_choices[labels.index(choice)]
+        frame = result.scenarios[horizon].rolling_metrics[key]
         st.dataframe(frame.tail(500), use_container_width=True, height=450)
         if isinstance(frame, pd.DataFrame) and not frame.empty and not isinstance(frame.index, pd.MultiIndex):
-            fig = px.line(frame.reset_index(), x=frame.index.name or "Date", y=list(frame.columns), title=choice)
+            fig = px.line(
+                frame.reset_index(),
+                x=frame.index.name or "Date",
+                y=list(frame.columns),
+                title=choice,
+            )
             st.plotly_chart(fig, use_container_width=True)
 
-with walk_tab:
-    successful = [s for s in valid_scenarios if s.walk_forward and s.walk_forward.get("Success")]
+elif active_section == "Walk-forward":
+    successful = [
+        scenario
+        for scenario in valid_scenarios
+        if scenario.walk_forward and scenario.walk_forward.get("Success")
+    ]
     if not successful:
         st.info("No walk-forward test succeeded for the selected histories.")
     else:
-        h = st.selectbox("Horizon", [s.horizon_years for s in successful], key="walk_horizon")
-        wf = result.scenarios[h].walk_forward
+        horizon = st.selectbox(
+            "Horizon",
+            [scenario.horizon_years for scenario in successful],
+            key="walk_horizon",
+        )
+        wf = result.scenarios[horizon].walk_forward
         st.dataframe(wf["Summary"], use_container_width=True)
         wealth = wf["Wealth"].reset_index()
-        fig = px.line(wealth, x=wealth.columns[0], y=list(wf["Wealth"].columns), title=f"{h}-year out-of-sample walk-forward wealth")
+        fig = px.line(
+            wealth,
+            x=wealth.columns[0],
+            y=list(wf["Wealth"].columns),
+            title=f"{horizon}-year out-of-sample walk-forward wealth",
+        )
         st.plotly_chart(fig, use_container_width=True)
         st.markdown("#### Rebalance weights")
-        st.dataframe(wf["Weights"], use_container_width=True)
 
-with data_tab:
+        weights_display = wf["Weights"].copy()
+        percent_formatters: dict[str, str] = {}
+        for column in weights_display.columns:
+            if pd.api.types.is_numeric_dtype(weights_display[column]):
+                weights_display[column] = weights_display[column].mask(
+                    weights_display[column].abs() < 1e-10,
+                    0.0,
+                )
+                if column == "Turnover" or column in result.config.tickers:
+                    percent_formatters[column] = "{:.2%}"
+
+        if percent_formatters:
+            st.dataframe(
+                weights_display.style.format(percent_formatters),
+                use_container_width=True,
+            )
+        else:
+            st.dataframe(weights_display, use_container_width=True)
+        st.caption(
+            "The first 100% turnover entry represents initial portfolio deployment. "
+            "Numerical residues below 1e-10 are displayed as 0.00%."
+        )
+
+elif active_section == "Data quality":
     st.markdown("### Resolved metadata")
     st.dataframe(result.metadata, use_container_width=True)
     st.markdown("### Data quality")
@@ -512,7 +654,7 @@ with data_tab:
     st.markdown("### Scenario coverage")
     st.dataframe(result.scenario_status, use_container_width=True)
 
-with report_tab:
+elif active_section == "HTML & downloads":
     st.markdown("### Interactive HTML dashboard")
     html_item = export_bytes.get("html_dashboard")
     if html_item:
